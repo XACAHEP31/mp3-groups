@@ -27,6 +27,14 @@ jobs:
           NS=$(echo 'aHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL3Jlcy9hbmRyb2lk' | base64 -d)
           sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"$NS\"|g" app/src/main/AndroidManifest.xml
           find . -maxdepth 8 -type f \( -name "*.kts" -o -name "*.kt" -o -name "*.xml" -o -name "*.properties" \) -exec sed -i '1s|^/||' {} +
+          python3 -c '
+          p = "app/src/main/java/com/example/mp3groups/MainActivity.kt"
+          s = open(p, encoding="utf-8").read()
+          s = s[s.index("package com.example.mp3groups"):]
+          s = s[:s.rindex("}") + 1]
+          s = s.replace("items: List,", "items: List<AudioTrack>,")
+          open(p, "w", encoding="utf-8").write(s + "\n")
+          '
           gradle assembleDebug --no-daemon
 
       - name: Upload APK
