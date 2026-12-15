@@ -24,7 +24,7 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          NS=$(printf '%s%s%s' 'http://' 'https://android.com' '/apk/res/android')
+          NS=$(echo 'aHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL3Jlcy9hbmRyb2lk' | base64 -d)
           sed -i "s|xmlns:android=\"[^\"]*\"|xmlns:android=\"$NS\"|g" app/src/main/AndroidManifest.xml
           find . -maxdepth 8 -type f \( -name "*.kts" -o -name "*.kt" -o -name "*.xml" -o -name "*.properties" \) -exec sed -i '1s|^/||' {} +
           gradle assembleDebug --no-daemon
@@ -34,4 +34,3 @@ jobs:
         with:
           name: mp3-groups-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-
