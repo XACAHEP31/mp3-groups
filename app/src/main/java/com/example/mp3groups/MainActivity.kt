@@ -399,8 +399,4 @@ fun CoverThumbnail(path: String?, isFolder: Boolean) {
             Icon(if (isFolder) Icons.Default.Folder else Icons.Default.MusicNote, contentDescription = null, tint = Color(0xFF9AA3B5))
         }
     }
-}'''
-
-print("lines:", len(code.splitlines()))
-for o, c in [('{', '}'), ('(', ')'), ('[', ']')]:
-    print(o, code.count(o), c, code.count(c))
+}
