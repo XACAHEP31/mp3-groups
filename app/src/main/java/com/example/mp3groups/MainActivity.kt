@@ -278,3 +278,235 @@ fun Mp3PlayerApp() {
         )
     }
     var refreshTick by remember { mutableIntStateOf(0) }
+    var currentGroupId by remember { mutableStateOf<String?>(null) }
+    var shuffleMode by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var nowPlayingTitle by remember { mutableStateOf<String?>(null) }
+    var nowPlayingCover by remember { mutableStateOf<String?>(null) }
+    var activeQueue by remember { mutableStateOf<List<AudioTrack>>(emptyList()) }
+
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var newGroupName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<RenameTarget?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var moveTrackTarget by remember { mutableStateOf<AudioTrack?>(null) }
+    var pendingCoverTarget by remember { mutableStateOf<CoverTarget?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+        if (granted) refreshTick++
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val target = pendingCoverTarget
+        if (uri != null && target != null) {
+            val savedPath = store.copyCoverFromUri(uri)
+            if (savedPath != null) {
+                when (target) {
+                    is CoverTarget.Group -> store.setGroupCover(target.id, savedPath)
+                    is CoverTarget.Track -> store.updateTrack(target.id) { it.copy(coverPath = savedPath) }
+                }
+                refreshTick++
+            }
+        }
+        pendingCoverTarget = null
+    }
+
+    DisposableEffect(Unit) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val trackId = mediaItem?.mediaId?.toLongOrNull()
+                val match = activeQueue.firstOrNull { it.id == trackId }
+                if (match != null) {
+                    nowPlayingTitle = match.displayName
+                    nowPlayingCover = match.coverPath
+                }
+            }
+        }
+        player.addListener(listener)
+        if (!hasPermission) permissionLauncher.launch(audioPermission)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    val allTracks = remember(hasPermission, refreshTick, store.overrides.size) {
+        if (hasPermission) scanMp3Tracks(context, store) else emptyList()
+    }
+    val currentGroup = store.groups.firstOrNull { it.id == currentGroupId }
+    val visibleGroups = store.groups
+        .filter { it.parentId == currentGroupId }
+        .sortedBy { it.name.lowercase() }
+    val visibleTracks = allTracks
+        .filter { it.groupId == currentGroupId }
+        .sortedBy { it.displayName.lowercase() }
+
+    fun playList(tracks: List<AudioTrack>, startTrack: AudioTrack? = null) {
+        if (tracks.isEmpty()) return
+        val base = tracks.sortedBy { it.displayName.lowercase() }
+        val ordered = if (shuffleMode) {
+            val shuffled = base.shuffled()
+            if (startTrack != null) listOf(startTrack) + shuffled.filter { it.id != startTrack.id } else shuffled
+        } else {
+            if (startTrack != null) {
+                val idx = base.indexOfFirst { it.id == startTrack.id }.coerceAtLeast(0)
+                base.drop(idx) + base.take(idx)
+            } else {
+                base
+            }
+        }
+        activeQueue = ordered
+        player.setMediaItems(
+            ordered.map { t ->
+                MediaItem.Builder().setMediaId(t.id.toString()).setUri(t.uri).build()
+            }
+        )
+        player.prepare()
+        player.play()
+        nowPlayingTitle = ordered.first().displayName
+        nowPlayingCover = ordered.first().coverPath
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = currentGroup?.name ?: "Моя музыка",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                navigationIcon = {
+                    if (currentGroup != null) {
+                        IconButton(onClick = { currentGroupId = currentGroup.parentId }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { shuffleMode = !shuffleMode }) {
+                        Icon(
+                            imageVector = Icons.Default.Shuffle,
+                            contentDescription = "Порядок",
+                            tint = if (shuffleMode) MaterialTheme.colorScheme.primary else Color.Gray
+                        )
+                    }
+                    IconButton(onClick = {
+                        newGroupName = ""
+                        showCreateGroupDialog = true
+                    }) {
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = "Новая группа")
+                    }
+                    IconButton(onClick = { refreshTick++ }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Обновить")
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            if (nowPlayingTitle != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CoverThumbnail(path = nowPlayingCover, isFolder = false)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = nowPlayingTitle.orEmpty(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (shuffleMode) "Случайный порядок" else "По имени (А–Я)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.Gray
+                        )
+                    }
+                    IconButton(onClick = { player.seekToPreviousMediaItem() }) {
+                        Icon(Icons.Default.SkipPrevious, contentDescription = "Предыдущий")
+                    }
+                    IconButton(onClick = { if (isPlaying) player.pause() else player.play() }) {
+                        Icon(
+                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Пауза или старт"
+                        )
+                    }
+                    IconButton(onClick = { player.seekToNextMediaItem() }) {
+                        Icon(Icons.Default.SkipNext, contentDescription = "Следующий")
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        if (!hasPermission) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center
+            ) {
+                Button(onClick = { permissionLauncher.launch(audioPermission) }) {
+                    Text("Разрешить доступ к MP3")
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (visibleTracks.isNotEmpty()) {
+                    item {
+                        Button(
+                            onClick = { playList(visibleTracks) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (shuffleMode) "Слушать группу случайно"
+                                else "Слушать группу по имени"
+                            )
+                        }
+                    }
+                }
+
+                items(visibleGroups, key = { "g_${it.id}" }) { group ->
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .clickable { currentGroupId = group.id }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CoverThumbnail(path = group.coverPath, isFolder = true)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = group.name,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Box {
