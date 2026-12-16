@@ -30,7 +30,12 @@ android {
     }
 }
 
-dependencies {
+dependencies { implementation("androidx.media3:media3-exoplayer:1.4.1")
+implementation("androidx.media3:media3-session:1.4.1")
+implementation("androidx.room:room-runtime:2.6.1")
+implementation("androidx.room:room-ktx:2.6.1")
+annotationProcessor("androidx.room:room-compiler:2.6.1")
+
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation(platform("androidx.compose:compose-bom:2024.09.02"))
