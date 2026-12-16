@@ -216,7 +216,7 @@ private fun MusicScreen(
                 }
             }
 
-            if (selectedTab == 1) {
+                        if (selectedTab == 1) {
                 val rootGroups = folders.filter { it.parentId == null }
                 val subGroups = folders.filter { it.parentId != null && it.parentId == activeFolderId }
 
@@ -234,4 +234,168 @@ private fun MusicScreen(
                         )
                     }
                 }
+
+                if (subGroups.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(subGroups, key = { it.id }) { sub ->
+                            FilterChip(
+                                selected = activeFolderId == sub.id,
+                                onClick = { activeFolderId = sub.id },
+                                label = { Text("↳ ${sub.name}") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(displayedTracks, key = { it.id }) { track ->
+                    val isSelected = track.id in selectedTrackIds
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    if (selectedTrackIds.isNotEmpty()) {
+                                        selectedTrackIds =
+                                            if (isSelected) selectedTrackIds - track.id
+                                            else selectedTrackIds + track.id
+                                    } else {
+                                        onPlayTrack(track)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectedTrackIds =
+                                        if (isSelected) selectedTrackIds - track.id
+                                        else selectedTrackIds + track.id
+                                }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (selectedTrackIds.isNotEmpty()) {
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = { checked ->
+                                    selectedTrackIds =
+                                        if (checked) selectedTrackIds + track.id
+                                        else selectedTrackIds - track.id
+                                }
+                            )
+                        }
+                        Text(
+                            text = track.title,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            trackForTwoFolders = track
+                            chosenTwoFolders = emptyList()
+                        }) {
+                            Icon(Icons.Default.DriveFileMove, contentDescription = "В 2 папки")
+                        }
+                        IconButton(onClick = {
+                            scope.launch { dao.setFavorite(track.id, !track.isFavorite) }
+                        }) {
+                            Icon(
+                                imageVector = if (track.isFavorite) Icons.Default.Favorite
+                                else Icons.Default.FavoriteBorder,
+                                contentDescription = "Любимое"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = {
+                Text(if (createFolderParentId == null) "Новая группа" else "Новая подгруппа")
+            },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    singleLine = true,
+                    label = { Text("Название") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = newFolderName.trim()
+                    val ids = selectedTrackIds.toList()
+                    val parent = createFolderParentId
+                    if (trimmed.isNotEmpty()) {
+                        scope.launch { dao.createFolderWithTracks(trimmed, parent, ids) }
+                    }
+                    newFolderName = ""
+                    selectedTrackIds = emptySet()
+                    showCreateFolderDialog = false
+                }) {
+                    Text("Создать")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    val targetTrack = trackForTwoFolders
+    if (targetTrack != null) {
+        AlertDialog(
+            onDismissRequest = { trackForTwoFolders = null },
+            title = { Text("Выберите 2 папки") },
+            text = {
+                Column {
+                    folders.forEach { folder ->
+                        val checked = folder.id in chosenTwoFolders
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    chosenTwoFolders = if (isChecked) {
+                                        (chosenTwoFolders + folder.id).takeLast(2)
+                                    } else {
+                                        chosenTwoFolders - folder.id
+                                    }
+                                }
+                            )
+                            Text(folder.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = chosenTwoFolders.size == 2,
+                    onClick = {
+                        val (first, second) = chosenTwoFolders
+                        scope.launch {
+                            dao.addTrackToTwoFolders(targetTrack.id, first, second)
+                        }
+                        trackForTwoFolders = null
+                    }
+                ) {
+                    Text("Добавить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { trackForTwoFolders = null }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+}
+
 
