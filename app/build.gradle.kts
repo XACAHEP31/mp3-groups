@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.mp3groups"
+    namespace = "com.xacahep31.music"
     compileSdk = 34
 
     defaultConfig {
