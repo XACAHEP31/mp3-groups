@@ -67,11 +67,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val dao = MusicDatabase.get(this).musicDao()
 
-                 val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+ 
+          val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
         future.addListener({ controller = future.get() }, ContextCompat.getMainExecutor(this))
-
-        setContent {
+      setContent {
             MaterialTheme {
                 MusicScreen(
                     dao = dao,
