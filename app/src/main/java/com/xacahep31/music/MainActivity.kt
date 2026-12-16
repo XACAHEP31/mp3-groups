@@ -397,19 +397,3 @@ private fun MusicScreen(
         )
     }
 }
-
-        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
-            val trace = android.util.Log.getStackTraceString(throwable)
-            runOnUiThread {
-                setContent {
-                    androidx.compose.foundation.layout.Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp)
-                    ) {
-                        Text(text = trace)
-                    }
-                }
-            }
-        }
-
