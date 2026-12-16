@@ -1,101 +1,106 @@
 package com.xacahep31.music
 
 import android.content.Context
-import androidx.room.Dao
-import androidx.room.Database
-import androidx.room.Entity
-import androidx.room.ForeignKey
-import androidx.room.Index
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
-import androidx.room.PrimaryKey
-import androidx.room.Query
-import androidx.room.Room
-import androidx.room.RoomDatabase
-import androidx.room.Transaction
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
-@Entity(tableName = "tracks")
 data class TrackEntity(
-    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val id: String = UUID.randomUUID().toString(),
     val title: String,
     val uri: String,
     val isFavorite: Boolean = false
 )
 
-@Entity(tableName = "folders")
 data class FolderEntity(
-    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val id: String = UUID.randomUUID().toString(),
     val name: String,
-    val parentId: String? = null // null = группа, id родителя = подгруппа
+    val parentId: String? = null
 )
 
-@Entity(
-    tableName = "track_folder_links",
-    primaryKeys = ["trackId", "folderId"],
-    foreignKeys = [
-        ForeignKey(
-            entity = TrackEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["trackId"],
-            onDelete = ForeignKey.CASCADE
-        ),
-        ForeignKey(
-            entity = FolderEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["folderId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
-    indices = [Index("folderId")]
-)
 data class TrackFolderLink(
     val trackId: String,
     val folderId: String
 )
 
-@Dao
-interface MusicDao {
-    @Query("SELECT * FROM tracks ORDER BY title ASC")
-    fun observeAllTracks(): Flow<List<TrackEntity>>
+private data class LibrarySnapshot(
+    val tracks: List<TrackEntity> = emptyList(),
+    val folders: List<FolderEntity> = emptyList(),
+    val links: List<TrackFolderLink> = emptyList()
+)
 
-    @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY title ASC")
-    fun observeFavorites(): Flow<List<TrackEntity>>
+class MusicDao(context: Context) {
+    private val file = File(context.applicationContext.filesDir, "xacahep31_library.json")
+    private val lock = Any()
+    private val state = MutableStateFlow(loadFromDisk())
 
-    @Query("SELECT * FROM folders ORDER BY name ASC")
-    fun observeFolders(): Flow<List<FolderEntity>>
+    fun observeAllTracks(): Flow<List<TrackEntity>> =
+        state.map { snap -> snap.tracks.sortedBy { it.title.lowercase() } }
 
-    @Query(
-        """
-        SELECT t.* FROM tracks t
-        INNER JOIN track_folder_links l ON l.trackId = t.id
-        WHERE l.folderId = :folderId
-        ORDER BY t.title ASC
-        """
-    )
-    fun observeTracksInFolder(folderId: String): Flow<List<TrackEntity>>
+    fun observeFavorites(): Flow<List<TrackEntity>> =
+        state.map { snap ->
+            snap.tracks.filter { it.isFavorite }.sortedBy { it.title.lowercase() }
+        }
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertTracks(tracks: List<TrackEntity>)
+    fun observeFolders(): Flow<List<FolderEntity>> =
+        state.map { snap -> snap.folders.sortedBy { it.name.lowercase() } }
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertFolder(folder: FolderEntity)
+    fun observeTracksInFolder(folderId: String): Flow<List<TrackEntity>> =
+        state.map { snap ->
+            val ids = snap.links.filter { it.folderId == folderId }.map { it.trackId }.toSet()
+            snap.tracks.filter { it.id in ids }.sortedBy { it.title.lowercase() }
+        }
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertLinks(links: List<TrackFolderLink>)
+    suspend fun insertTracks(tracks: List<TrackEntity>) = update { snap ->
+        val byId = snap.tracks.associateBy { it.id }.toMutableMap()
+        tracks.forEach { byId[it.id] = it }
+        snap.copy(tracks = byId.values.toList())
+    }
 
-    @Query("UPDATE tracks SET isFavorite = :favorite WHERE id = :trackId")
-    suspend fun setFavorite(trackId: String, favorite: Boolean)
+    suspend fun insertFolder(folder: FolderEntity) = update { snap ->
+        val byId = snap.folders.associateBy { it.id }.toMutableMap()
+        byId[folder.id] = folder
+        snap.copy(folders = byId.values.toList())
+    }
 
-    @Query("DELETE FROM tracks WHERE id IN (:trackIds)")
-    suspend fun deleteTracks(trackIds: List<String>)
+    suspend fun insertLinks(links: List<TrackFolderLink>) = update { snap ->
+        snap.copy(links = (snap.links + links).distinct())
+    }
 
-    @Query("DELETE FROM track_folder_links WHERE folderId = :folderId AND trackId IN (:trackIds)")
-    suspend fun removeTracksFromFolder(folderId: String, trackIds: List<String>)
+    suspend fun setFavorite(trackId: String, favorite: Boolean) = update { snap ->
+        snap.copy(
+            tracks = snap.tracks.map {
+                if (it.id == trackId) it.copy(isFavorite = favorite) else it
+            }
+        )
+    }
 
-    @Transaction
-    suspend fun addTrackToTwoFolders(trackId: String, firstFolderId: String, secondFolderId: String) {
+    suspend fun deleteTracks(trackIds: List<String>) = update { snap ->
+        val drop = trackIds.toSet()
+        snap.copy(
+            tracks = snap.tracks.filterNot { it.id in drop },
+            links = snap.links.filterNot { it.trackId in drop }
+        )
+    }
+
+    suspend fun removeTracksFromFolder(folderId: String, trackIds: List<String>) = update { snap ->
+        val drop = trackIds.toSet()
+        snap.copy(
+            links = snap.links.filterNot { it.folderId == folderId && it.trackId in drop }
+        )
+    }
+
+    suspend fun addTrackToTwoFolders(
+        trackId: String,
+        firstFolderId: String,
+        secondFolderId: String
+    ) {
         insertLinks(
             listOf(
                 TrackFolderLink(trackId, firstFolderId),
@@ -104,25 +109,120 @@ interface MusicDao {
         )
     }
 
-    @Transaction
     suspend fun createFolderWithTracks(
         name: String,
         parentId: String?,
         trackIds: List<String>
-    ) {
+    ) = update { snap ->
         val folder = FolderEntity(name = name, parentId = parentId)
-        insertFolder(folder)
-        insertLinks(trackIds.map { TrackFolderLink(trackId = it, folderId = folder.id) })
+        val newLinks = trackIds.map { TrackFolderLink(trackId = it, folderId = folder.id) }
+        snap.copy(
+            folders = snap.folders + folder,
+            links = (snap.links + newLinks).distinct()
+        )
+    }
+
+    private suspend fun update(transform: (LibrarySnapshot) -> LibrarySnapshot) {
+        withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                val updated = transform(state.value)
+                saveToDisk(updated)
+                state.value = updated
+            }
+        }
+    }
+
+    private fun loadFromDisk(): LibrarySnapshot {
+        if (!file.exists()) return LibrarySnapshot()
+        return runCatching {
+            val root = JSONObject(file.readText())
+            val tracksJson = root.optJSONArray("tracks") ?: JSONArray()
+            val foldersJson = root.optJSONArray("folders") ?: JSONArray()
+            val linksJson = root.optJSONArray("links") ?: JSONArray()
+
+            val tracks = buildList {
+                for (i in 0 until tracksJson.length()) {
+                    val o = tracksJson.getJSONObject(i)
+                    add(
+                        TrackEntity(
+                            id = o.getString("id"),
+                            title = o.getString("title"),
+                            uri = o.getString("uri"),
+                            isFavorite = o.optBoolean("isFavorite", false)
+                        )
+                    )
+                }
+            }
+            val folders = buildList {
+                for (i in 0 until foldersJson.length()) {
+                    val o = foldersJson.getJSONObject(i)
+                    add(
+                        FolderEntity(
+                            id = o.getString("id"),
+                            name = o.getString("name"),
+                            parentId = o.optString("parentId").takeIf { it.isNotEmpty() }
+                        )
+                    )
+                }
+            }
+            val links = buildList {
+                for (i in 0 until linksJson.length()) {
+                    val o = linksJson.getJSONObject(i)
+                    add(
+                        TrackFolderLink(
+                            trackId = o.getString("trackId"),
+                            folderId = o.getString("folderId")
+                        )
+                    )
+                }
+            }
+            LibrarySnapshot(tracks, folders, links)
+        }.getOrDefault(LibrarySnapshot())
+    }
+
+    private fun saveToDisk(snap: LibrarySnapshot) {
+        val tracksJson = JSONArray().apply {
+            snap.tracks.forEach {
+                put(
+                    JSONObject()
+                        .put("id", it.id)
+                        .put("title", it.title)
+                        .put("uri", it.uri)
+                        .put("isFavorite", it.isFavorite)
+                )
+            }
+        }
+        val foldersJson = JSONArray().apply {
+            snap.folders.forEach {
+                put(
+                    JSONObject()
+                        .put("id", it.id)
+                        .put("name", it.name)
+                        .put("parentId", it.parentId ?: "")
+                )
+            }
+        }
+        val linksJson = JSONArray().apply {
+            snap.links.forEach {
+                put(
+                    JSONObject()
+                        .put("trackId", it.trackId)
+                        .put("folderId", it.folderId)
+                )
+            }
+        }
+        val root = JSONObject()
+            .put("tracks", tracksJson)
+            .put("folders", foldersJson)
+            .put("links", linksJson)
+        file.writeText(root.toString())
     }
 }
 
-@Database(
-    entities = [TrackEntity::class, FolderEntity::class, TrackFolderLink::class],
-    version = 1,
-    exportSchema = false
-)
-abstract class MusicDatabase : RoomDatabase() {
-    abstract fun musicDao(): MusicDao
+class MusicDatabase private constructor(context: Context) {
+    private val dao = MusicDao(context)
+
+    fun musicDao(): MusicDao = dao
 
     companion object {
         @Volatile
@@ -130,11 +230,7 @@ abstract class MusicDatabase : RoomDatabase() {
 
         fun get(context: Context): MusicDatabase =
             instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    MusicDatabase::class.java,
-                    "xacahep31_music.db"
-                ).build().also { instance = it }
+                instance ?: MusicDatabase(context.applicationContext).also { instance = it }
             }
     }
 }
